@@ -19,9 +19,11 @@ my $prefix = "bedp";
 my $ext5 = 600;
 my $ext3 = 600;
 my $adjust = 0;
+my $min_product = 100;
+my $max_product = 500;
 ### options:
-my %opts = (i=>"", b=>"", a=>$adjust, 5=>$ext5, 3=>$ext3, p=>$prefix, h=>0);
-getopts('i:b:a:n:5:3:p:fh', \%opts);
+my %opts = (i=>"", b=>"", a=>$adjust, 5=>$ext5, 3=>$ext3, m=>$min_product, M=>$max_product, p=>$prefix, h=>0);
+getopts('i:b:a:n:5:3:m:M:p:fh', \%opts);
 die(qq/
 Usage: $0 -i <fasta> -m <mu_info> [options]
 - to design primers around the BED region for each BED entry
@@ -32,6 +34,8 @@ Options:
     -a <num>  0- or 1-based in the start position in BED; 0-based is a stardard format ($adjust)
     -5 <num>  bp extension on 5' ($ext5)
     -3 <num>  bp extension on 3' ($ext3)
+	-m <num>  minimum length of PCR product ($min_product)
+	-M <num>  maximum length of PCR product ($max_product)
     -p <str>  prefix for outputs ($prefix)
     -f        whether or not print out failed designs. Not to print failed if it is specified
     -h        help information
@@ -51,6 +55,8 @@ if ($adjust ne 0 and $adjust ne 1) {
 }
 $ext5 = $opts{5};
 $ext3 = $opts{3};
+$min_product = $opts{m};
+$max_product = $opts{M};
 $prefix = $opts{p};
 
 # entry name
@@ -162,7 +168,7 @@ SEQUENCE_ID=$in_seqname
 SEQUENCE_TEMPLATE=$in_seq
 PRIMER_NUM_RETURN=1
 SEQUENCE_TARGET=$in_target_start,$in_target_length
-PRIMER_PRODUCT_SIZE_RANGE=100-600
+PRIMER_PRODUCT_SIZE_RANGE=$min_product-$max_product
 PRIMER_OPT_SIZE=20
 PRIMER_MIN_SIZE=18
 PRIMER_MAX_SIZE=22
