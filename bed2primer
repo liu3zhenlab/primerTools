@@ -1,0 +1,260 @@
+#!/usr/bin/perl -w
+#################################################################################
+# Sanzhen Liu
+# 11/2/2025
+# to design primers for each BED entry
+# version 0.1
+#################################################################################
+
+use strict;
+use warnings;
+use Getopt::Std;
+use IO::Pipe;
+use File::Temp;
+use FindBin;
+use POSIX qw(strftime);
+use Term::ANSIColor;
+
+my $prefix = "bedp";
+my $ext5 = 600;
+my $ext3 = 600;
+my $adjust = 0;
+### options:
+my %opts = (i=>"", b=>"", a=>$adjust, 5=>$ext5, 3=>$ext3, p=>$prefix, h=>0);
+getopts('i:b:a:n:5:3:p:fh', \%opts);
+die(qq/
+Usage: $0 -i <fasta> -m <mu_info> [options]
+Options:
+    -i <file> reference fasta file (required)
+    -b <file> BED file (required)
+    -n <num>  column number in BED for the entry name (default=combination of first three columns)
+    -a <num>  0- or 1-based in the start position in BED; 0-based is a stardard format ($adjust)
+    -5 <num>  bp extension on 5' ($ext5)
+    -3 <num>  bp extension on 3' ($ext3)
+    -p <str>  prefix for outputs ($prefix)
+    -f        whether or not print out failed designs. Not to print failed if it is specified
+    -h        help information
+\n/) if ($opts{h} || $opts{i} eq "" || $opts{b} eq "");
+
+### import sequence data from the fasta file:
+my $print_all = 1;
+$print_all=0 if $opts{f};
+
+my $ref = $opts{i};
+my $bed= $opts{b};
+
+$adjust = $opts{a};
+if ($adjust ne 0 and $adjust ne 1) {
+	print STDERR "-a only can be 0 or 1\n";
+	exit;
+}
+$ext5 = $opts{5};
+$ext3 = $opts{3};
+$prefix = $opts{p};
+
+# entry name
+my $entry_name_column = -1;
+$entry_name_column = $opts{n} -1 if (defined $opts{n});
+
+# script path:
+my $scriptPath = $FindBin::Bin;
+my $utilsPath = $scriptPath."/utils/";
+
+# primer3 path:
+my $primer3core=$utilsPath."/primer3_core";
+my $primer3cfg=$utilsPath."/primer3_config";
+
+########################################################################
+# ref fasta
+#######################################################################
+my $refname = $ref;
+$refname =~ s/.*\///; # filename
+
+my $seqhash = &fas2hash($ref);
+my %seqhash = %{$seqhash};
+
+######################################################################
+### go through entries of BED
+#######################################################################
+# output header
+print "ref\tbed_chr\tbed_start\tbed_end\ttarget_name\tforward_pos\tforward\treverse_pos\treverse\tPCR_size\tsource_seq\n";
+my %bed_info;
+open(BED, $bed) || die;
+while (<BED>) {
+	chomp;
+	my @line = split(/\t/, $_);
+	my ($entry_chr, $entry_start, $entry_end) = @line[0..2];
+	$entry_start -= 1 if $adjust; # adjust to 0-based
+	my $entry_length = $entry_end - $entry_start; # region length
+	my $entry_name;
+	if ($entry_name_column == -1) {
+		$entry_name = $entry_chr."_".$entry_start."-".$entry_end;
+	} else {
+		$entry_name = $line[$entry_name_column];
+	}
+	
+	# check duplication
+	if (exists $bed_info{$entry_name}) {
+		print STDERR "Warning: Duplicated entries. Only the first one is used\n";
+	} else {
+		$bed_info{$entry_name} = $_;
+	}
+
+	# source sequence:
+	my $source_start0 = $entry_start - $ext5; # 0_based
+	my $source_length = $entry_length + $ext5 + $ext3;
+	my $source_seq;
+	if (exists $seqhash{$entry_chr}) {
+		$source_seq = &seq_extract($seqhash{$entry_chr}, $source_start0, $source_length);
+	} else {
+		print STDERR "$entry_chr is not is $ref\n";
+		exit;
+	}
+
+	# primer design and output
+	my $source_target_start = $ext5; # 0_based
+	my $p3_design_out = &entry_primer_design($refname, $entry_name, $source_seq, $source_target_start, $entry_length);
+	my @p3_design_out = @$p3_design_out;
+	print "$refname\t$entry_chr\t$entry_start\t$entry_end\t$entry_name\t";
+	print join "\t", @p3_design_out;
+	print "\t$source_seq\n";
+}
+close BED;
+
+### output
+sub entry_primer_design {
+# input sequence and target regions for primer design
+# output primer3 design (forward_pos, forward, reverse_pos, reverse, product_size)
+	my ($in_ref, $in_name, $in_seq, $in_start, $in_len) = @_;
+	my $primer_design_info = &primer3_input($in_name, $in_seq, $in_start, $in_len);
+	my $in_tmp = File::Temp->new(SUFFIX => 'primer3in');
+	print $in_tmp "$primer_design_info\n";
+	my $out_tmp = File::Temp->new(SUFFIX => 'primer3out');
+	# run primer3_core
+	system(sprintf("%s < %s > %s", $primer3core, $in_tmp, $out_tmp));
+	# parse primer3 outupt
+	my $primer_out = &primer3parse($out_tmp);
+	# cleanup
+	$in_tmp->unlink_on_destroy( 1 );
+	$out_tmp->unlink_on_destroy( 1 );
+	return $primer_out;
+}
+
+##################################################
+### module: reverse complementary
+##################################################
+sub revcom {
+	my $inseq = shift @_; 
+	my $revcom = reverse($inseq);
+	$revcom =~ tr/AGCTagct/TCGAtcga/;
+	return $revcom;
+}
+
+##################################################
+### primer3 input:
+##################################################
+sub primer3_input {
+	my ($in_seqname, $in_seq, $in_target_start, $in_target_length) = @_;
+	my $print_str = 
+"PRIMER_TASK=pick_pcr_primers
+SEQUENCE_ID=$in_seqname
+SEQUENCE_TEMPLATE=$in_seq
+PRIMER_NUM_RETURN=1
+SEQUENCE_TARGET=$in_target_start,$in_target_length
+PRIMER_PRODUCT_SIZE_RANGE=100-600
+PRIMER_OPT_SIZE=20
+PRIMER_MIN_SIZE=18
+PRIMER_MAX_SIZE=22
+PRIMER_OPT_TM=60.0
+PRIMER_MIN_TM=56.0
+PRIMER_MAX_TM=64.0
+PRIMER_MIN_GC=40.0
+PRIMER_MAX_GC=65.0
+PRIMER_MAX_POLY_X=3
+PRIMER_MAX_NS_ACCEPTED=0
+PRIMER_MAX_DIFF_TM=5.0
+PRIMER_EXPLAIN_FLAG=0
+PRIMER_THERMODYNAMIC_PARAMETERS_PATH=$primer3cfg/
+=";
+
+	return $print_str;
+}
+
+###################################################
+### parsing single design output
+###################################################
+sub primer3parse {
+### only one design (one primer set) was input
+	my $primer3_out = shift @_;
+	open (IN, $primer3_out) || die ("pimer3 output error\n");
+	my $left = "NA";
+	my $right = "NA";
+	my $size = "NA";
+	my $left_pos = "NA";
+	my $right_pos = "NA";
+	while (<IN>) {
+		my @line = split ("\n",$_);
+		foreach (@line){
+			$left = $1 if /PRIMER_LEFT_0_SEQUENCE=(.*)/;
+			$right = $1 if /PRIMER_RIGHT_0_SEQUENCE=(.*)/;
+			$size = $1 if /PRIMER_PAIR_0_PRODUCT_SIZE=(\d+)/;
+			$left_pos = $1 if /PRIMER_LEFT_0=(\d+)\,/;
+			$right_pos = $1 if /PRIMER_RIGHT_0=(\d+)\,/;
+		}
+	}
+	### output
+	my @out = ($left_pos, $left, $right_pos, $right, $size);
+	return \@out;
+	close IN;
+}
+
+###################################################
+### log
+###################################################
+sub logmessage {
+# log note
+	my $inmessage = shift;
+	my $datestring = strftime "[%b-%d-%Y %H:%M:%S] ", localtime;
+	print STDERR color('red');
+	print STDERR "$datestring";
+	print STDERR color('reset');
+	print STDERR "$inmessage\n";
+}
+
+###################################################
+### extract sequence
+###################################################
+sub seq_extract {
+# extract sequences
+	my ($in_refseq, $instart, $inlen) = @_;
+	my $outseq;
+	$outseq = substr($in_refseq, $instart - 1, $inlen);
+	return $outseq;
+}
+
+###################################################
+### fasta2hash
+###################################################
+sub fas2hash {
+# FASTA to a hash
+	my $infasta = shift @_;
+	my ($seq, $seqname, %nameseq_hash);
+	open(REF, "<", $infasta) || die;
+	while (<REF>) {
+		chomp;
+		if (/^>(\S+)/) {
+			if (defined $seq) { 
+				$nameseq_hash{$seqname} = $seq;
+			}       
+			$seqname = $1;
+			$seq = "";
+		} else {
+			$seq .= $_; 
+		}
+	}
+	$nameseq_hash{$seqname} = $seq;
+	close REF;
+	return \%nameseq_hash;
+}
+
+
