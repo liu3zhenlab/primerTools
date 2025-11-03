@@ -1,62 +1,49 @@
 #!/usr/bin/env python3
 """
 bed2primer.py
-Author: Sanzhen Liu
-Converted from Perl script by ChatGPT on 11/3/2025
-Date: 2025-11-02
-
-Design primers around BED regions using primer3_core.
-Python version of the original Perl bed2primer script.
+Author: Sanzhen Liu, 2025-11-02
+The Perl script was original developed and converted to Python by ChatGPT on 11/3/2025
+Design primers around BED regions using primer3_core
+version: v0.1
 """
 
 import argparse
 import os
 import subprocess
 from tempfile import NamedTemporaryFile
-from datetime import datetime
 
-# ------------------------------------------------------------
-# Utility functions
-# ------------------------------------------------------------
 
-def read_fasta(fasta_file):
-    """Read FASTA into a dict: {header: sequence}"""
-    seqs = {}
-    header = None
-    seq_lines = []
-    with open(fasta_file) as f:
+# ---------------------- FASTA & SEQUENCE UTILS ----------------------
+
+def read_fasta(path):
+    seqs, name, buf = {}, None, []
+    with open(path) as f:
         for line in f:
             line = line.strip()
-            if not line:
-                continue
+            if not line: continue
             if line.startswith(">"):
-                if header:
-                    seqs[header] = ''.join(seq_lines).upper()
-                header = line[1:].split()[0]
-                seq_lines = []
+                if name: seqs[name] = "".join(buf).upper()
+                name, buf = line[1:].split()[0], []
             else:
-                seq_lines.append(line)
-        if header:
-            seqs[header] = ''.join(seq_lines).upper()
+                buf.append(line)
+        if name: seqs[name] = "".join(buf).upper()
     return seqs
 
 
-def extract_sequence(seq, start, length):
-    """Extract subsequence (1-based like Perl substr(..., $instart-1, $inlen))"""
-    if start < 1:
-        start = 1
-    end = start + length - 1
-    return seq[start - 1:end]
+def subseq(seq, start, length):
+    start = max(start, 0)
+    return seq[start:start+length]
 
 
-def make_primer3_input(seqname, seq, target_start, target_length, primer3_config):
-    """Generate primer3 input record"""
+# ---------------------- PRIMER3 HELPERS ----------------------
+
+def primer3_input(name, seq, t_start, t_len, cfg, minp, maxp):
     return f"""PRIMER_TASK=pick_pcr_primers
-SEQUENCE_ID={seqname}
+SEQUENCE_ID={name}
 SEQUENCE_TEMPLATE={seq}
 PRIMER_NUM_RETURN=1
-SEQUENCE_TARGET={target_start},{target_length}
-PRIMER_PRODUCT_SIZE_RANGE=100-600
+SEQUENCE_TARGET={t_start},{t_len}
+PRIMER_PRODUCT_SIZE_RANGE={minp}-{maxp}
 PRIMER_OPT_SIZE=20
 PRIMER_MIN_SIZE=18
 PRIMER_MAX_SIZE=22
@@ -67,110 +54,74 @@ PRIMER_MIN_GC=40.0
 PRIMER_MAX_GC=65.0
 PRIMER_MAX_POLY_X=3
 PRIMER_MAX_NS_ACCEPTED=0
-PRIMER_MAX_DIFF_TM=5.0
 PRIMER_EXPLAIN_FLAG=0
-PRIMER_THERMODYNAMIC_PARAMETERS_PATH={primer3_config}/
+PRIMER_THERMODYNAMIC_PARAMETERS_PATH={cfg}/
 =
 """
 
 
-def parse_primer3_output(primer3_out):
-    """Parse primer3_core output and return tuple (left_pos, left_seq, right_pos, right_seq, product_size)"""
-    left, right, size, left_pos, right_pos = ["NA"] * 5
-    with open(primer3_out) as f:
+def parse_primer3_output(file):
+    result = dict(left="NA", right="NA", size="NA", lpos="NA", rpos="NA")
+    with open(file) as f:
         for line in f:
-            if line.startswith("PRIMER_LEFT_0_SEQUENCE="):
-                left = line.strip().split("=")[1]
-            elif line.startswith("PRIMER_RIGHT_0_SEQUENCE="):
-                right = line.strip().split("=")[1]
-            elif line.startswith("PRIMER_PAIR_0_PRODUCT_SIZE="):
-                size = line.strip().split("=")[1]
-            elif line.startswith("PRIMER_LEFT_0="):
-                left_pos = line.strip().split("=")[1].split(",")[0]
-            elif line.startswith("PRIMER_RIGHT_0="):
-                right_pos = line.strip().split("=")[1].split(",")[0]
-    return (left_pos, left, right_pos, right, size)
+            if "PRIMER_LEFT_0_SEQUENCE=" in line:  result["left"]  = line.split("=")[1].strip()
+            elif "PRIMER_RIGHT_0_SEQUENCE=" in line: result["right"] = line.split("=")[1].strip()
+            elif "PRIMER_PAIR_0_PRODUCT_SIZE=" in line: result["size"] = line.split("=")[1].strip()
+            elif "PRIMER_LEFT_0=" in line:  result["lpos"] = line.split("=")[1].split(",")[0]
+            elif "PRIMER_RIGHT_0=" in line: result["rpos"] = line.split("=")[1].split(",")[0]
+    return [result[k] for k in ("lpos", "left", "rpos", "right", "size")]
 
 
-def run_primer3(primer3_core, primer3_config, seqname, seq, target_start, target_length):
-    """Run primer3_core and return parsed output"""
-    primer_input = make_primer3_input(seqname, seq, target_start, target_length, primer3_config)
-    with NamedTemporaryFile(mode="w+", delete=False) as fin:
-        fin.write(primer_input)
+def run_primer3(core, cfg, name, seq, t_start, t_len, minp, maxp):
+    """Write temp input, run primer3_core, parse output"""
+    with NamedTemporaryFile("w+", delete=False) as fin, NamedTemporaryFile("w+", delete=False) as fout:
+        fin.write(primer3_input(name, seq, t_start, t_len, cfg, minp, maxp))
         fin.flush()
-        with NamedTemporaryFile(mode="w+", delete=False) as fout:
-            subprocess.run([primer3_core], stdin=open(fin.name), stdout=fout, stderr=subprocess.DEVNULL)
-            fout.flush()
-            result = parse_primer3_output(fout.name)
-    os.unlink(fin.name)
-    os.unlink(fout.name)
-    return result
+        subprocess.run([core], stdin=open(fin.name), stdout=fout, stderr=subprocess.DEVNULL)
+        fout.flush()
+        res = parse_primer3_output(fout.name)
+    os.unlink(fin.name); os.unlink(fout.name)
+    return res
 
 
-def log(msg):
-    now = datetime.now().strftime("[%b-%d-%Y %H:%M:%S]")
-    print(f"{now} {msg}", flush=True)
+# ---------------------- MAIN ----------------------
 
-
-# ------------------------------------------------------------
-# Main
-# ------------------------------------------------------------
 def main():
-    parser = argparse.ArgumentParser(description="Design primers around BED regions using primer3_core.")
-    parser.add_argument("-i", required=True, help="Reference FASTA file")
-    parser.add_argument("-b", required=True, help="BED file")
-    parser.add_argument("-a", type=int, default=0, choices=[0, 1], help="0- or 1-based BED start position (default=0)")
-    parser.add_argument("-n", type=int, help="Column number for entry name (1-based, default=chr_start_end)")
-    parser.add_argument("-5", dest="ext5", type=int, default=600, help="5' extension length (default=600)")
-    parser.add_argument("-3", dest="ext3", type=int, default=600, help="3' extension length (default=600)")
-    parser.add_argument("-p", default="bedp", help="Output prefix (default=bedp)")
-    parser.add_argument("-f", action="store_true", help="Do not print failed designs")
-    parser.add_argument("--primer3_core", default="./utils/primer3_core", help="Path to primer3_core executable")
-    parser.add_argument("--primer3_config", default="./utils/primer3_config", help="Path to primer3_config directory")
-    args = parser.parse_args()
+    p = argparse.ArgumentParser(description="Design primers around BED regions using primer3_core")
+    p.add_argument("-i", required=True, help="Reference FASTA")
+    p.add_argument("-b", required=True, help="BED file")
+    p.add_argument("-a", type=int, choices=[0,1], default=0, help="0/1-based BED start (default=0)")
+    p.add_argument("-n", type=int, help="Column number for entry name (1-based)")
+    p.add_argument("-5", dest="ext5", type=int, default=600, help="5' extension (bp)")
+    p.add_argument("-3", dest="ext3", type=int, default=600, help="3' extension (bp)")
+    p.add_argument("-m", type=int, default=100, help="Min PCR product size")
+    p.add_argument("-M", type=int, default=500, help="Max PCR product size")
+    p.add_argument("-f", action="store_true", help="Skip failed designs")
+    p.add_argument("--primer3_core", default="./utils/primer3_core", help="Path to primer3_core")
+    p.add_argument("--primer3_config", default="./utils/primer3_config", help="Path to primer3_config dir")
+    args = p.parse_args()
 
-    # Load FASTA
-    seqhash = read_fasta(args.i)
+    seqs = read_fasta(args.i)
     refname = os.path.basename(args.i)
-
     print("ref\tbed_chr\tbed_start\tbed_end\ttarget_name\tforward_pos\tforward\treverse_pos\treverse\tPCR_size\tsource_seq")
 
-    with open(args.b) as bed:
-        for line in bed:
-            if not line.strip() or line.startswith("#"):
-                continue
-            parts = line.strip().split("\t")
-            entry_chr, entry_start, entry_end = parts[0], int(parts[1]), int(parts[2])
-            if args.a == 1:
-                entry_start -= 1  # convert to 0-based
+    seen = set()
+    for line in open(args.b):
+        if not line.strip() or line.startswith("#"): continue
+        cols = line.strip().split("\t")
+        chr, start, end = cols[0], int(cols[1]), int(cols[2])
+        if args.a == 1: start -= 1
+        name = cols[args.n-1] if args.n else f"{chr}_{start}-{end}"
+        if name in seen: continue
+        seen.add(name)
 
-            entry_len = entry_end - entry_start
-            if args.n:
-                entry_name = parts[args.n - 1]
-            else:
-                entry_name = f"{entry_chr}_{entry_start}-{entry_end}"
+        if chr not in seqs: continue
+        region_len = end - start
+        seq = subseq(seqs[chr], start - args.ext5, region_len + args.ext5 + args.ext3)
+        primers = run_primer3(args.primer3_core, args.primer3_config, name, seq, args.ext5, region_len, args.m, args.M)
+        if args.f and ("NA" in primers): continue
 
-            if entry_chr not in seqhash:
-                print(f"Warning: {entry_chr} not found in FASTA.", flush=True)
-                continue
-
-            source_start0 = entry_start - args.ext5
-            source_len = entry_len + args.ext5 + args.ext3
-            source_seq = extract_sequence(seqhash[entry_chr], source_start0 + 1, source_len)
-
-            source_target_start = args.ext5
-            primer_out = run_primer3(args.primer3_core, args.primer3_config,
-                                     entry_name, source_seq, source_target_start, entry_len)
-            left_pos, left, right_pos, right, size = primer_out
-
-            # Skip failed if requested
-            if args.f and (left == "NA" or right == "NA"):
-                continue
-
-            print("\t".join(map(str, [
-                refname, entry_chr, entry_start, entry_end, entry_name,
-                left_pos, left, right_pos, right, size, source_seq
-            ])))
+        print("\t".join(map(str, [refname, chr, start, end, name, *primers, seq])))
 
 
 if __name__ == "__main__":
