@@ -2,7 +2,7 @@
 #################################################################################
 # Sanzhen Liu
 # 11/2/2025
-# to design primers for each BED entry
+# to design primers around the BED region for each BED entry
 # version 0.1
 #################################################################################
 
@@ -24,6 +24,7 @@ my %opts = (i=>"", b=>"", a=>$adjust, 5=>$ext5, 3=>$ext3, p=>$prefix, h=>0);
 getopts('i:b:a:n:5:3:p:fh', \%opts);
 die(qq/
 Usage: $0 -i <fasta> -m <mu_info> [options]
+- to design primers around the BED region for each BED entry
 Options:
     -i <file> reference fasta file (required)
     -b <file> BED file (required)
