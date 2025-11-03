@@ -227,9 +227,9 @@ sub logmessage {
 ###################################################
 sub seq_extract {
 # extract sequences
-	my ($in_refseq, $instart, $inlen) = @_;
+	my ($in_refseq, $instart0, $inlen) = @_;
 	my $outseq;
-	$outseq = substr($in_refseq, $instart - 1, $inlen);
+	$outseq = substr($in_refseq, $instart0, $inlen);
 	return $outseq;
 }
 
